@@ -1,0 +1,233 @@
+name: Terraform Plan
+
+# Manual, plan-only. Nothing is applied, no plan file is written (no -out),
+# and nothing is uploaded as an artifact. The plan text is shown in the run's
+# job summary only.
+
+run-name: >-
+  Terraform Plan · ${{ inputs.project }} @ ${{ inputs.ref || 'default branch' }}
+  · ${{ inputs.workloads_dev && 'workloads-dev ' || '' }}${{ inputs.workloads_stage && 'workloads-stage ' || '' }}${{ inputs.workloads_prod && 'workloads-prod ' || '' }}${{ inputs.security && 'security' || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: Project to plan (config lives in projects/<project>/)
+        type: choice
+        required: true
+        options:
+          - cloud-phone
+      ref:
+        description: Project branch, tag or SHA (blank = project.json default_ref)
+        type: string
+        required: false
+        default: ""
+      workloads_dev:
+        description: Plan workloads-dev
+        type: boolean
+        default: true
+      workloads_stage:
+        description: Plan workloads-stage
+        type: boolean
+        default: false
+      workloads_prod:
+        description: Plan workloads-prod
+        type: boolean
+        default: false
+      security:
+        description: Plan security
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    name: Resolve project and environments
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      environments: ${{ steps.envs.outputs.list }}
+      repository: ${{ steps.project.outputs.repository }}
+      ref: ${{ steps.project.outputs.ref }}
+      working_directory: ${{ steps.project.outputs.working_directory }}
+      terraform_version: ${{ steps.project.outputs.terraform_version }}
+      aws_region: ${{ steps.project.outputs.aws_region }}
+    steps:
+      - name: Check out workflow repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build environment list
+        id: envs
+        env:
+          WORKLOADS_DEV: ${{ inputs.workloads_dev }}
+          WORKLOADS_STAGE: ${{ inputs.workloads_stage }}
+          WORKLOADS_PROD: ${{ inputs.workloads_prod }}
+          SECURITY: ${{ inputs.security }}
+        run: |
+          list=$(jq -cn \
+            --arg d "$WORKLOADS_DEV" --arg s "$WORKLOADS_STAGE" \
+            --arg p "$WORKLOADS_PROD" --arg x "$SECURITY" '
+            [ (if $d == "true" then "workloads-dev"   else empty end),
+              (if $s == "true" then "workloads-stage" else empty end),
+              (if $p == "true" then "workloads-prod"  else empty end),
+              (if $x == "true" then "security"        else empty end) ]')
+          if [ "$list" = "[]" ]; then
+            echo "::error::Tick at least one environment (workloads-dev, workloads-stage, workloads-prod or security)."
+            exit 1
+          fi
+          echo "Environments: $list"
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
+      - name: Read project config
+        id: project
+        env:
+          PROJECT: ${{ inputs.project }}
+          REF_INPUT: ${{ inputs.ref }}
+          ENVS: ${{ steps.envs.outputs.list }}
+        run: |
+          dir="projects/$PROJECT"
+          cfg="$dir/project.json"
+          [ -f "$cfg" ] || { echo "::error::Missing $cfg"; exit 1; }
+
+          for env in $(jq -r '.[]' <<<"$ENVS"); do
+            for f in "$dir/$env.tfbackend" "$dir/$env.tfvars"; do
+              [ -f "$f" ] || { echo "::error file=$f::Missing $f"; exit 1; }
+            done
+            if grep -q 'ACCOUNT_ID' "$dir/$env.tfbackend"; then
+              echo "::error file=$dir/$env.tfbackend::Replace ACCOUNT_ID with your AWS account ID (see README)."
+              exit 1
+            fi
+          done
+
+          ref="${REF_INPUT:-$(jq -r '.default_ref' "$cfg")}"
+          {
+            echo "repository=$(jq -r '.repository' "$cfg")"
+            echo "ref=$ref"
+            echo "working_directory=$(jq -r '.working_directory' "$cfg")"
+            echo "terraform_version=$(jq -r '.terraform_version' "$cfg")"
+            echo "aws_region=$(jq -r '.aws_region' "$cfg")"
+          } >> "$GITHUB_OUTPUT"
+
+  plan:
+    name: plan (${{ matrix.environment }})
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: ${{ fromJSON(needs.setup.outputs.environments) }}
+    # GitHub Environment: supplies AWS_PLAN_ROLE_ARN and makes the OIDC subject
+    # repo:<owner>/<repo>:environment:<env>, so each AWS role trusts one env only.
+    environment: ${{ matrix.environment }}
+    concurrency:
+      group: tf-plan-${{ inputs.project }}-${{ matrix.environment }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PROJECT: ${{ inputs.project }}
+      ENVIRONMENT: ${{ matrix.environment }}
+      CONFIG_DIR: ${{ github.workspace }}/workflows/projects/${{ inputs.project }}
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    defaults:
+      run:
+        working-directory: project/${{ needs.setup.outputs.working_directory }}
+    steps:
+      - name: Check out workflow repo (backend + tfvars)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: workflows
+          persist-credentials: false
+
+      - name: Mint read-only token for the project repo
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.PLAN_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PLAN_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ needs.setup.outputs.repository }}
+          permission-contents: read
+
+      - name: Check out project repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/${{ needs.setup.outputs.repository }}
+          ref: ${{ needs.setup.outputs.ref }}
+          token: ${{ steps.app-token.outputs.token }}
+          path: project
+          persist-credentials: false
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          role-session-name: tf-plan-${{ inputs.project }}-${{ matrix.environment }}-${{ github.run_id }}
+          aws-region: ${{ needs.setup.outputs.aws_region }}
+
+      - name: Show AWS identity
+        run: aws sts get-caller-identity --query Arn --output text
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ needs.setup.outputs.terraform_version }}
+          terraform_wrapper: false
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff
+
+      - name: terraform init
+        run: terraform init -backend-config="$CONFIG_DIR/$ENVIRONMENT.tfbackend"
+
+      - name: terraform validate
+        run: terraform validate -no-color
+
+      - name: terraform plan
+        id: plan
+        run: |
+          out="$RUNNER_TEMP/plan.txt"
+          set +e
+          terraform plan \
+            -lock-timeout=5m \
+            -var-file="$CONFIG_DIR/$ENVIRONMENT.tfvars" \
+            -detailed-exitcode \
+            -no-color 2>&1 | tee "$out"
+          code=${PIPESTATUS[0]}
+          set -e
+
+          case "$code" in
+            0) status="✅ No changes" ;;
+            2) status="📝 Changes to apply" ;;
+            *) status="❌ Plan failed (exit $code)" ;;
+          esac
+          summary=$(grep -E '^(Plan:|No changes\.)' "$out" | tail -1 || true)
+
+          {
+            echo "## $PROJECT · $ENVIRONMENT: $status"
+            [ -n "$summary" ] && echo "**$summary**"
+            echo
+            echo "<details><summary>Plan output</summary>"
+            echo
+            echo '```'
+            # Job summaries are capped at 1 MiB; keep the tail, where errors and the totals are.
+            if [ "$(wc -c < "$out")" -gt 900000 ]; then
+              echo "... (truncated: showing the last 900 KB) ..."
+              tail -c 900000 "$out"
+            else
+              cat "$out"
+            fi
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          rm -f "$out"
+          # 0 = no changes, 2 = changes: both are a successful plan.
+          [ "$code" -eq 0 ] || [ "$code" -eq 2 ]

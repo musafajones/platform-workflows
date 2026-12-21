@@ -1,0 +1,11 @@
+# Terraform (bootstrap/ keeps local state on your laptop: never commit it)
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+*.tfplan
+# projects/**/*.tfvars are committed on purpose: they hold no secrets.
+
+.DS_Store
+.vscode/
+.idea/

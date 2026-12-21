@@ -1,0 +1,7 @@
+{
+  "repository": "Cloud-Phone",
+  "default_ref": "main",
+  "working_directory": "infra",
+  "terraform_version": "1.17.3",
+  "aws_region": "us-east-1"
+}
