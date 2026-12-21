@@ -2,10 +2,12 @@ name: Claude Code Review
 
 # General review (bugs, logic, CLAUDE.md rules) posted as inline comments.
 # Advisory only: it doesn't block merging. Security Review is the gate.
+# Runs once per PR (when opened, or when a draft is marked ready) on Sonnet, to
+# keep cost down. To review again after more pushes: Actions -> this run -> Re-run jobs.
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, ready_for_review]
 
 permissions:
   contents: read
@@ -69,4 +71,4 @@ jobs:
           plugin_marketplaces: "https://github.com/anthropics/claude-plugins-official.git"
           plugins: "code-review@claude-plugins-official"
           prompt: "/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}"
-          claude_args: '--model claude-opus-5-6 --max-turns 40 --allowedTools "mcp__github_inline_comment__create_inline_comment"'
+          claude_args: '--model claude-sonnet-5-6 --max-turns 40 --allowedTools "mcp__github_inline_comment__create_inline_comment"'

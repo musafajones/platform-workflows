@@ -6,7 +6,7 @@ Shared GitHub Actions workflows for my Terraform projects.
 |---|---|---|
 | **Terraform Plan** (`.github/workflows/terraform-plan.yml`) | Manual | Plans one project against one or more of `workloads-dev`, `workloads-stage`, `workloads-prod`, `security`. **Plan-only:** nothing is applied, no plan file is written, and no artifact is uploaded. The plan is shown in the run's job summary. |
 | **Security Review** (`.github/workflows/security-review.yml`) | Every PR push | Claude security review. Fails on findings, and also fails if the scan doesn't finish. Meant to be a required check. Rules are in `.github/claude-security/`. |
-| **Claude Code Review** (`.github/workflows/claude-code-review.yml`) | Every PR push | General Claude review posted as inline comments. Advisory, doesn't block. |
+| **Claude Code Review** (`.github/workflows/claude-code-review.yml`) | PR opened or marked ready | General Claude review (Sonnet 5.6) posted as inline comments. Advisory, doesn't block. Re-run the job to review again. |
 | **Lint** (`.github/workflows/lint.yml`) | Every PR, and pushes to `main` | actionlint (with shellcheck), zizmor (Actions security), `terraform fmt`/`validate` and TFLint on `bootstrap/`, and a JSON syntax check. Required check. |
 
 ## How Terraform Plan works
