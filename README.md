@@ -5,6 +5,9 @@ Shared GitHub Actions workflows for my Terraform projects.
 | Workflow | Trigger | What it does |
 |---|---|---|
 | **Terraform Plan** (`.github/workflows/terraform-plan.yml`) | Manual | Plans one project against one or more of `workloads-dev`, `workloads-stage`, `workloads-prod`, `security`. **Plan-only:** nothing is applied, no plan file is written, and no artifact is uploaded. The plan is shown in the run's job summary. |
+| **Security Review** (`.github/workflows/security-review.yml`) | Every PR push | Claude security review. Fails on findings, and also fails if the scan doesn't finish. Meant to be a required check. Rules are in `.github/claude-security/`. |
+| **Claude Code Review** (`.github/workflows/claude-code-review.yml`) | PR opened or marked ready | General Claude review (Sonnet 5.6) posted as inline comments. Advisory, doesn't block. Re-run the job to review again. |
+| **Lint** (`.github/workflows/lint.yml`) | Every PR, and pushes to `main` | actionlint (with shellcheck), zizmor (Actions security), `terraform fmt`/`validate` and TFLint on `bootstrap/`, and a JSON syntax check. Required check. |
 
 ## How Terraform Plan works
 
@@ -38,7 +41,8 @@ Design choices:
 projects/<project>/project.json        repo name, default ref, working dir, Terraform version, region
 projects/<project>/<env>.tfbackend     S3 backend settings (bucket, key, region, use_lockfile)
 projects/<project>/<env>.tfvars        non-secret per-env inputs
-bootstrap/                             one-time Terraform: state bucket, OIDC provider, plan roles
+bootstrap/                             one-time Terraform: state bucket, OIDC provider, plan roles,
+                                       Claude review API key secret + read role (claude-review.tf)
 ```
 
 ## One-time setup
@@ -66,6 +70,39 @@ bootstrap/                             one-time Terraform: state bucket, OIDC pr
    `AWS_PLAN_ROLE_ARN` = the matching `plan_role_arns` output. Optional: limit `workloads-prod` and `security` to the `main` branch.
 6. **Project repo:** Cloud-Phone's `infra/` must have `backend "s3" {}` on the ref you plan.
 
+## Claude PR reviews: API key
+
+Security Review and Claude Code Review in each repo read the Anthropic API key at run time from
+AWS Secrets Manager (`ci/anthropic-api-key`). No repo stores it as a GitHub secret.
+
+```
+PR push → job (id-token: write) → OIDC → gha-claude-review (sub = repo:<owner>/<repo>:pull_request)
+        → secretsmanager:GetSecretValue on that one secret → masked env var → AWS creds cleared → Claude
+```
+
+Design choices:
+- **One copy of the key.** Rotating it is one `put-secret-value`, and every repo picks it up on its next run.
+- **Terraform never sees the value.** It creates the empty secret only. A value set in Terraform would sit in
+  plain text in the state file.
+- **The role can read that one secret and nothing else.** It trusts only `pull_request` runs in the repos
+  listed in `claude_review_repositories`. Fork PRs get no OIDC token, and the workflows refuse them anyway.
+- **Credentials are cleared right after the fetch,** so Claude, which reads PR content, never holds AWS credentials.
+
+Setup (after the bootstrap apply):
+```sh
+# 1. Put the key in. Read it from a prompt so it stays out of shell history.
+read -rs KEY && aws secretsmanager put-secret-value \
+  --secret-id ci/anthropic-api-key --secret-string "$KEY" && unset KEY
+
+# 2. In each repo, set the role ARN as an Actions *variable* (it isn't secret).
+gh variable set AWS_CLAUDE_REVIEW_ROLE_ARN -R musafajones/<repo> \
+  --body "$(terraform -chdir=bootstrap output -raw claude_review_role_arn)"
+```
+
+**Adding a repo:** add it to `claude_review_repositories` in `bootstrap/variables.tf`, apply, copy the two
+workflows and `.github/claude-security/`, and set the variable. **Rotating:** create a new key in the
+Claude Console, run step 1 again, then delete the old key.
+
 ## Running it
 
 Actions → **Terraform Plan** → Run workflow → pick the project, optionally a branch/tag/SHA, tick the
@@ -79,7 +116,8 @@ Result per env: ✅ no changes · 📝 changes (still a green job) · ❌ failed
 2. Add `<name>` to the `project` input's `options` in the workflow.
 3. Bootstrap the project in its own workspace, so the existing project's resources stay put:
    `terraform -chdir=bootstrap workspace new <name>`, then
-   `apply -var project=<name> -var create_oidc_provider=false`.
+   `apply -var project=<name> -var create_oidc_provider=false -var 'claude_review_repositories=[]'`
+   (the Claude review secret and role are account-wide and already exist).
    Note that each GitHub Environment holds one `AWS_PLAN_ROLE_ARN`. For a second project, either name the
    variable per project (for example `AWS_PLAN_ROLE_ARN_<NAME>`, and read it in the workflow with
    `vars[format(...)]`) or share one role per env across projects.

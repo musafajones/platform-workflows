@@ -1,0 +1,7 @@
+- AWS account IDs, region names, S3 backend bucket names and IAM role ARNs are not secrets.
+  They are public here on purpose.
+- vars.* references (for example vars.AWS_PLAN_ROLE_ARN, vars.PLAN_APP_CLIENT_ID) are
+  non-secret configuration.
+- ReadOnlyAccess on the plan roles is an intentional, documented design choice. Report it only
+  if a change widens it.
+- Terraform provider binaries under .terraform/ are vendor files, not project code.
