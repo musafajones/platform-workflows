@@ -27,3 +27,23 @@ variable "create_oidc_provider" {
   type        = bool
   default     = true
 }
+
+variable "claude_review_repositories" {
+  description = "owner/repo list whose pull_request runs may read the Anthropic API key. Empty = don't create the Claude review secret and role."
+  type        = list(string)
+  default = [
+    "musafajones/platform-workflows",
+    "musafajones/Cloud-Phone",
+  ]
+
+  validation {
+    condition     = alltrue([for r in var.claude_review_repositories : can(regex("^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$", r))])
+    error_message = "Each entry must be owner/repo, with no wildcards."
+  }
+}
+
+variable "claude_review_secret_name" {
+  description = "Secrets Manager name for the Anthropic API key."
+  type        = string
+  default     = "ci/anthropic-api-key"
+}

@@ -17,14 +17,44 @@ concurrency:
 jobs:
   review:
     name: Claude Code Review
-    if: github.event.pull_request.draft == false
+    # Same-repo PRs only: fork PRs get no OIDC token, so they couldn't fetch the key.
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
-      pull-requests: write
-      issues: read
+      pull-requests: write # inline review comments
+      issues: read # PR conversation context
+      id-token: write # OIDC to AWS, to read the API key from Secrets Manager
     steps:
+      # The Anthropic API key lives in AWS Secrets Manager, not in this repo.
+      # OIDC -> gha-claude-review (can read only that one secret) -> env var,
+      # masked in logs. Then the AWS credentials are cleared, so no later step
+      # (including Claude itself) holds them.
+      - name: AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_CLAUDE_REVIEW_ROLE_ARN }}
+          role-session-name: claude-review-${{ github.run_id }}
+          role-duration-seconds: 900
+          aws-region: us-east-1
+
+      - name: Get Anthropic API key
+        uses: aws-actions/aws-secretsmanager-get-secrets@bead814eeb03652a37ff9666716466c9148f14c5 # v4.0.1
+        with:
+          secret-ids: |
+            ANTHROPIC_API_KEY, ci/anthropic-api-key
+
+      - name: Drop AWS credentials
+        run: |
+          {
+            echo "AWS_ACCESS_KEY_ID="
+            echo "AWS_SECRET_ACCESS_KEY="
+            echo "AWS_SESSION_TOKEN="
+          } >> "$GITHUB_ENV"
+
       - name: Check out PR
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,7 +64,7 @@ jobs:
       - name: Claude review
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
         with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          anthropic_api_key: ${{ env.ANTHROPIC_API_KEY }}
           github_token: ${{ github.token }}
           plugin_marketplaces: "https://github.com/anthropics/claude-plugins-official.git"
           plugins: "code-review@claude-plugins-official"
