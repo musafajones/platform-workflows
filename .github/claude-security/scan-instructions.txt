@@ -1,0 +1,30 @@
+Project context: a public repo of shared GitHub Actions workflows that run Terraform plan against
+AWS accounts through GitHub OIDC. It also holds the Terraform that creates the IAM roles
+(bootstrap/) and per-project backend and tfvars files (projects/). Anyone can read it, and the
+roles it defines can read real AWS accounts.
+
+Also check these, which are specific to this project:
+
+GitHub Actions
+- Script injection: ${{ }} expressions with user-controlled values (inputs, PR titles, branch
+  names, issue bodies, project.json fields) placed directly inside run: scripts. They must go
+  through env: variables.
+- Use of pull_request_target, workflow_run, or issue_comment triggers that check out or run PR code.
+- Third-party actions not pinned to a full commit SHA.
+- permissions: wider than the job needs, or missing (so the defaults apply).
+  id-token: write on jobs that don't assume an AWS role.
+- actions/checkout without persist-credentials: false.
+- Secrets or plan output written to logs, artifacts, caches or job summaries in a way that leaks
+  sensitive values (Terraform plans can contain secrets).
+- Self-hosted runners on this public repo.
+
+AWS IAM and OIDC (bootstrap/)
+- OIDC trust policies whose sub condition uses wildcards, matches other repos or branches, or
+  isn't pinned to repo:musafajones/platform-workflows:environment:<env>.
+- Missing aud = sts.amazonaws.com condition.
+- Plan roles gaining write actions beyond their own .tflock key, or read access to other
+  environments' state.
+- "*" actions or resources where a narrower scope works.
+
+Config
+- Secrets or credentials in .tfvars, .tfbackend or project.json. These files are public.

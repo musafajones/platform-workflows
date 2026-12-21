@@ -1,0 +1,88 @@
+name: Security Review
+
+# Claude security review on every push to a PR. This job is meant to be a
+# required status check: it fails when Claude reports findings, and it also
+# fails when the scan doesn't finish. The action's own default is to report
+# "0 findings" on an error, which a merge gate must not accept.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  security-review:
+    name: Security Review
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write # inline comments with the findings
+    steps:
+      - name: Refuse PRs from forks
+        if: github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          echo "::error::PRs from forks get no secrets, so Claude can't review them. Review this one by hand."
+          exit 1
+
+      - name: Check out PR
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      # The gate reads ./claudecode-results.json. Delete any copy that came in
+      # with the PR, so only the scan's own output can be read.
+      - name: Remove stale result files
+        run: rm -f claudecode-results.json findings.json claudecode-error.log
+
+      - name: Claude security review
+        id: scan
+        uses: anthropics/claude-code-security-review@0c6a49f1fa56a1d472575da86a94dbc1edb78eda # main @ 2026-02-11
+        with:
+          claude-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude-model: claude-opus-5-6
+          comment-pr: true
+          # Without this the action scans only the first push to each PR and
+          # reports 0 findings for every later push.
+          run-every-commit: true
+          upload-results: false
+          claudecode-timeout: 20
+          exclude-directories: "bootstrap/.terraform"
+          # Absolute paths: the action reads these after it cds into its own folder.
+          custom-security-scan-instructions: ${{ github.workspace }}/.github/claude-security/scan-instructions.txt
+          false-positive-filtering-instructions: ${{ github.workspace }}/.github/claude-security/false-positives.txt
+
+      - name: Gate on results
+        run: |
+          f=claudecode-results.json
+          if [ ! -s "$f" ] || ! jq -e . "$f" >/dev/null 2>&1; then
+            echo "::error::The security scan wrote no results. Failing closed."
+            exit 1
+          fi
+          if jq -e 'has("error")' "$f" >/dev/null; then
+            echo "::error::The security scan errored: $(jq -r .error "$f"). Failing closed."
+            exit 1
+          fi
+          if jq -e '.analysis_summary.review_completed == false' "$f" >/dev/null; then
+            echo "::error::Claude's review output couldn't be parsed. Failing closed."
+            exit 1
+          fi
+          n=$(jq '.findings | length' "$f")
+          if [ "$n" -gt 0 ]; then
+            {
+              echo "## ❌ $n security finding(s)"
+              echo
+              jq -r '.findings[] | "- **\(.severity // "?")** `\(.file // "?"):\(.line // "?")`: \(.description // .title // "")"' "$f"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Claude reported $n security finding(s). See the PR comments."
+            exit 1
+          fi
+          echo "## ✅ No security findings" >> "$GITHUB_STEP_SUMMARY"
