@@ -1,6 +1,5 @@
 # S3 backend settings for the security environment (terraform init -backend-config=<this file>).
-# Run bootstrap/ first, then replace ACCOUNT_ID with your AWS account ID.
-bucket       = "cloud-phone-tfstate-ACCOUNT_ID"
+bucket       = "cloud-phone-tfstate-497916486408"
 key          = "cloud-phone/security/terraform.tfstate"
 region       = "us-east-1"
 encrypt      = true
